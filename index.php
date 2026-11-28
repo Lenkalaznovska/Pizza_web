@@ -1,6 +1,4 @@
 <?php
-declare(strict_types=1);
-
 date_default_timezone_set('Europe/Prague');
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate');
@@ -35,12 +33,24 @@ $REWARDS = [
     ['code' => 'XMAS30Z2W',  'weight' => 0.5,  'limit' => 5,    'tier' => 'top'],
 ];
 
-function getClientIpHash(string $salt, string $date): string {
-    $ip = $_SERVER['HTTP_CF_CONNECTING_IP'] ?? $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+function getClientIpHash($salt, $date) {
+    $ip = '';
+    if (!empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
+        $ip = trim($_SERVER['HTTP_CF_CONNECTING_IP']);
+    } elseif (!empty($_SERVER['HTTP_X_REAL_IP'])) {
+        $ip = trim($_SERVER['HTTP_X_REAL_IP']);
+    } elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
+        $parts = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
+        $ip = trim($parts[0]);
+    } elseif (!empty($_SERVER['REMOTE_ADDR'])) {
+        $ip = trim($_SERVER['REMOTE_ADDR']);
+    } else {
+        $ip = 'unknown';
+    }
     return hash('sha256', $salt . '|' . $date . '|' . $ip);
 }
 
-function defaultStock(array $rewards): array {
+function defaultStock($rewards) {
     $stock = [];
     foreach ($rewards as $r) {
         $stock[$r['code']] = $r['limit'];
@@ -48,7 +58,7 @@ function defaultStock(array $rewards): array {
     return $stock;
 }
 
-function readJsonLocked($fp, array $fallback): array {
+function readJsonLocked($fp, $fallback) {
     rewind($fp);
     $raw = stream_get_contents($fp);
     if (!$raw) return $fallback;
@@ -56,22 +66,30 @@ function readJsonLocked($fp, array $fallback): array {
     return is_array($decoded) ? $decoded : $fallback;
 }
 
-function writeJsonLocked($fp, array $data): void {
+function writeJsonLocked($fp, $data) {
     ftruncate($fp, 0);
     rewind($fp);
     fwrite($fp, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
     fflush($fp);
 }
 
-function buildDecoys(array $wonReward, array $availablePool): array {
-    $others = array_values(array_filter($availablePool, fn($r) => $r['code'] !== $wonReward['code']));
-    $tops   = array_values(array_filter($others, fn($r) => $r['tier'] === 'top'));
-    $rares  = array_values(array_filter($others, fn($r) => $r['tier'] === 'rare'));
+function buildDecoys($wonReward, $availablePool) {
+    $others = array_values(array_filter($availablePool, function ($r) use ($wonReward) {
+        return $r['code'] !== $wonReward['code'];
+    }));
+    $tops = array_values(array_filter($others, function ($r) {
+        return $r['tier'] === 'top';
+    }));
+    $rares = array_values(array_filter($others, function ($r) {
+        return $r['tier'] === 'rare';
+    }));
     shuffle($tops);
     shuffle($rares);
     $picked = array_merge(array_slice($tops, 0, 3), array_slice($rares, 0, 2));
     $used   = array_column($picked, 'code');
-    $rest   = array_values(array_filter($others, fn($r) => !in_array($r['code'], $used, true)));
+    $rest   = array_values(array_filter($others, function ($r) use ($used) {
+        return !in_array($r['code'], $used, true);
+    }));
     shuffle($rest);
     $picked = array_merge($picked, array_slice($rest, 0, 3));
 
@@ -86,7 +104,7 @@ function buildDecoys(array $wonReward, array $availablePool): array {
     return array_column($picked, 'code');
 }
 
-function pickWeighted(array $pool): array {
+function pickWeighted($pool) {
     $total = 0.0;
     foreach ($pool as $r) {
         $total += $r['weight'];
@@ -104,8 +122,8 @@ function pickWeighted(array $pool): array {
 $today  = date('Y-m-d');
 $ipHash = getClientIpHash($IP_SALT, $today);
 
-$stockFp  = fopen($STOCK_FILE, 'c+');
-$claimsFp = fopen($CLAIMS_FILE, 'c+');
+$stockFp  = @fopen($STOCK_FILE, 'c+');
+$claimsFp = @fopen($CLAIMS_FILE, 'c+');
 if (!$stockFp || !$claimsFp) {
     http_response_code(500);
     echo json_encode(['ok' => false, 'error' => 'Storage unavailable']);
@@ -133,15 +151,15 @@ if (empty($stock)) {
 }
 
 $claims = readJsonLocked($claimsFp, ['date' => $today, 'entries' => []]);
-if (($claims['date'] ?? '') !== $today) {
+if (!isset($claims['date']) || $claims['date'] !== $today) {
     $claims = ['date' => $today, 'entries' => []];
     writeJsonLocked($claimsFp, $claims);
 }
 
-$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$method = isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET';
 
 if ($method === 'GET') {
-    $existing = $claims['entries'][$ipHash] ?? null;
+    $existing = isset($claims['entries'][$ipHash]) ? $claims['entries'][$ipHash] : null;
     flock($claimsFp, LOCK_UN);
     flock($stockFp, LOCK_UN);
     fclose($claimsFp);
@@ -162,12 +180,12 @@ if ($method === 'POST') {
     }
 
     $body = json_decode((string)file_get_contents('php://input'), true);
-    $clickedIndex = isset($body['clickedIndex']) && is_int($body['clickedIndex'])
-        ? max(0, min(8, $body['clickedIndex']))
+    $clickedIndex = (is_array($body) && isset($body['clickedIndex']) && is_numeric($body['clickedIndex']))
+        ? max(0, min(8, (int)$body['clickedIndex']))
         : 0;
 
     $available = array_values(array_filter($REWARDS, function ($r) use ($stock) {
-        $rem = $stock[$r['code']] ?? $r['limit'];
+        $rem = array_key_exists($r['code'], $stock) ? $stock[$r['code']] : $r['limit'];
         return $rem === null || (int)$rem > 0;
     }));
     if (empty($available)) {
@@ -176,13 +194,13 @@ if ($method === 'POST') {
 
     $won = pickWeighted($available);
     $wonCode = $won['code'];
-    if ($stock[$wonCode] !== null) {
+    if (array_key_exists($wonCode, $stock) && $stock[$wonCode] !== null) {
         $stock[$wonCode] = max(0, (int)$stock[$wonCode] - 1);
         writeJsonLocked($stockFp, $stock);
     }
 
     $availableAfter = array_values(array_filter($REWARDS, function ($r) use ($stock) {
-        $rem = $stock[$r['code']] ?? $r['limit'];
+        $rem = array_key_exists($r['code'], $stock) ? $stock[$r['code']] : $r['limit'];
         return $rem === null || (int)$rem > 0;
     }));
     if (empty($availableAfter)) {
