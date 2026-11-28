@@ -4,12 +4,10 @@ Allow: /
 
 # Blokování nevyžádaných a zahraničních robotů
 User-agent: BUbiNG
-User-agent: Baidu
 User-agent: Baiduspider
 User-agent: Yandex
 User-agent: YandexBot
 User-agent: Sogou
-User-agent: Sogou web spider
 User-agent: AhrefsBot
 User-agent: SemrushBot
 User-agent: MJ12bot
